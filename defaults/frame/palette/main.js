@@ -47,6 +47,7 @@ const NAMED = [
   ["terminal.copy", {}, "Terminal", "Copy", "clipboard"],
   ["terminal.paste", {}, "Terminal", "Paste", "clipboard"],
   ["tab.new", { name: "Antigravity", argv: ["agy"] }, "Agent", "New Antigravity agent (Vertex AI)", "agy antigravity vertex gcp agent"],
+  ["tab.new", { name: "Swarm Studio", mod: "brain", props: { mode: "swarm" } }, "Agent", "Open Antigravity Swarm Studio", "swarm hive board topology subagents antigravity agy"],
   ["agent.next", {}, "Agent", "Next agent", ""],
   ["agent.prev", {}, "Agent", "Previous agent", ""],
   ["window.minimize", {}, "Window", "Minimize window", ""],

@@ -781,6 +781,28 @@ export default class Board extends View {
                       .tooltip("Approve waiting Antigravity swarm subagent (sends Ctrl+K)")
                       .on_click((_e, cx) => this.approveSingle(cx, a, "swarm"))
                       .child("Swarm ^K"),
+                  )
+                  .child(
+                    div()
+                      .id(`bd-swarm-ui-${a.address}`)
+                      .px(6)
+                      .py(2)
+                      .rounded(4)
+                      .bg(t.background)
+                      .text_color(t.muted)
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .cursor_pointer()
+                      .tooltip("Open live Antigravity Swarm Studio (Topology, Board & Members)")
+                      .on_click(() =>
+                        openOverlay({
+                          mod: "brain",
+                          kind: "dialog",
+                          width: 1040,
+                          height: 740,
+                          props: { mode: "swarm", modalSwarm: true },
+                        }),
+                      )
+                      .child("Hive"),
                   ),
               ),
           )
@@ -943,6 +965,32 @@ export default class Board extends View {
                     cx.notify();
                   })
                   .child(this.filterSpace ? "Current space" : "All spaces"),
+              )
+              .child(
+                h_flex()
+                  .id("bd-open-swarm")
+                  .px(7)
+                  .py(2)
+                  .gap(4)
+                  .items_center()
+                  .rounded(5)
+                  .bg(t.raised)
+                  .text_size(11)
+                  .text_color(t.foreground)
+                  .hover((s) => s.bg(t.selected))
+                  .cursor_pointer()
+                  .tooltip("Open Antigravity Swarm Studio (Topology, Message Board & Members)")
+                  .on_click(() =>
+                    openOverlay({
+                      mod: "brain",
+                      kind: "dialog",
+                      width: 1040,
+                      height: 740,
+                      props: { mode: "swarm", modalSwarm: true },
+                    }),
+                  )
+                  .child(svg("mods/brain/swarm.svg").size(12).text_color(t.accent))
+                  .child("Swarm"),
               )
               .child(
                 div()

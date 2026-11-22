@@ -11,6 +11,7 @@ import {
   exec,
   hc,
   openOverlay,
+  closeOverlay,
   readTextFile,
   watchFolder,
   home,
@@ -30,6 +31,7 @@ import {
   ensureImageAsset,
   renderRichMarkdown,
 } from "./doc-render.js";
+import { createSwarmState, refreshSwarmData, renderSwarmStudio } from "./swarm-view.js";
 
 function activeLocation() {
   const space = spaces().find((s) => s.active);
@@ -58,11 +60,13 @@ function dirName(p) {
 export default class Brain extends View {
   init(_props, cx) {
     const p = props() || {};
-    this.mode = p.mode || shared("brain.mode") || "artifacts"; // "artifacts" | "notes"
+    this.isModalSwarm = Boolean(p.modalSwarm);
+    this.mode = p.mode || shared("brain.mode") || "artifacts"; // "artifacts" | "swarm" | "notes"
     this.filter = "all"; // "all" | "space" | "antigravity" | "workspace" | "images"
     this.previewMode = true; // true = Rich Markdown + Mermaid + Image, false = Raw Code
     this.rawEditor = null;
     this.docState = createDocState();
+    this.swarm = createSwarmState(this.docState);
 
     this.noteScope = "workspace";
     this.noteText = "";
@@ -93,8 +97,18 @@ export default class Brain extends View {
     this.lastCwd = null;
 
     if (home() !== "/fixture") {
-      this.refresh(cx);
-      cx.timer.every(6000, (cx) => this.refresh(cx));
+      if (this.isModalSwarm || this.mode === "swarm") {
+        refreshSwarmData(this.swarm, activeLocation(), cx, { force: true });
+      }
+      if (!this.isModalSwarm) {
+        this.refresh(cx);
+        cx.timer.every(6000, (cx) => this.refresh(cx));
+      }
+      cx.timer.every(2000, (cx) => {
+        if (this.mode === "swarm" || this.isModalSwarm) {
+          refreshSwarmData(this.swarm, activeLocation(), cx);
+        }
+      });
     }
   }
 
@@ -219,6 +233,7 @@ export default class Brain extends View {
     if (home() === "/fixture") return;
     const loc = activeLocation();
     this.lastCwd = loc.cwd;
+    refreshSwarmData(this.swarm, loc, cx);
     cx.spawn(async (cx) => {
       try {
         await this.loadNotes(loc);
@@ -919,6 +934,12 @@ export default class Brain extends View {
   render(cx) {
     const t = theme();
     const loc = activeLocation();
+    if (this.isModalSwarm) {
+      return renderSwarmStudio(t, this.swarm, loc, cx, {
+        isModal: true,
+        onClose: () => closeOverlay(props()?.overlay),
+      });
+    }
     if (home() !== "/fixture" && loc.cwd !== this.lastCwd) {
       this.refresh(cx);
     }
@@ -938,7 +959,7 @@ export default class Brain extends View {
       .overflow_hidden()
       .text_size(12.5)
       .child(
-        // Top header with Artifacts / Notes mode switcher
+        // Top header with Artifacts / Swarm / Notes mode switcher
         h_flex()
           .h(38)
           .px(10)
@@ -955,6 +976,7 @@ export default class Brain extends View {
               .children(
                 [
                   ["artifacts", `Artifacts (${this.items.length})`],
+                  ["swarm", this.swarm.swarms.length > 0 ? `Swarm (${this.swarm.swarms.length})` : "Swarm"],
                   ["notes", "Notes"],
                 ].map(([id, label]) => {
                   const active = this.mode === id;
@@ -971,7 +993,8 @@ export default class Brain extends View {
                     .cursor_pointer()
                     .on_click((_e, cx) => {
                       this.mode = id;
-                      setShared("brain.mode", id);
+                      if (!this.isModalSwarm) setShared("brain.mode", id);
+                      if (id === "swarm") refreshSwarmData(this.swarm, loc, cx, { force: true });
                       cx.notify();
                     })
                     .child(label);
@@ -1054,6 +1077,12 @@ export default class Brain extends View {
             ),
         ),
       )
-      .child(this.mode === "notes" ? this.renderNotesSection(t, loc, cx) : this.renderArtifactsSection(t, loc, cx));
+      .child(
+        this.mode === "swarm"
+          ? renderSwarmStudio(t, this.swarm, loc, cx, { isModal: false })
+          : this.mode === "notes"
+            ? this.renderNotesSection(t, loc, cx)
+            : this.renderArtifactsSection(t, loc, cx),
+      );
   }
 }
