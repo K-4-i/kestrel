@@ -712,9 +712,68 @@ pub fn set(s: Settings) -> bool {
             return false;
         }
         gpui_shell::set_pixel_scale(s.zoom);
+        let theme_name = s.theme.clone();
+        let synced = theme.clone();
         *c.borrow_mut() = (Rc::new(s), Rc::new(theme));
+        sync_agy_theme(&theme_name, &synced);
         true
     })
+}
+
+/// Optionally writes `~/.gemini/antigravity-cli/themes/kestrel.json` (live-reloaded by agy 1.6+)
+/// when the user enables `vertex.sync_theme` in `shared.json`.
+fn sync_agy_theme(theme_name: &str, theme: &Theme) {
+    let shared_path = crate::mods::app_dir().join("shared.json");
+    let enabled = std::fs::read_to_string(&shared_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("vertex")?.get("sync_theme")?.as_bool())
+        .unwrap_or(false);
+    if !enabled {
+        return;
+    }
+    let Ok(home) = std::env::var("HOME") else { return };
+    if home.trim().is_empty() {
+        return;
+    }
+    let themes_dir = PathBuf::from(home).join(".gemini/antigravity-cli/themes");
+    if std::fs::create_dir_all(&themes_dir).is_err() {
+        return;
+    }
+    let get = |k: &str, fallback: &str| theme.get(k).cloned().unwrap_or_else(|| fallback.to_owned());
+    let bg = get("background", "#17191d");
+    let bg_u32 = u32::from_str_radix(bg.trim_start_matches('#').get(..6).unwrap_or("17191d"), 16).unwrap_or(0x17191d);
+    let light = is_light(bg_u32);
+    let payload = serde_json::json!({
+        "name": format!("Kestrel ({theme_name})"),
+        "base": if light { "light" } else { "dark" },
+        "light": light,
+        "paintScreen": false,
+        "colors": {
+            "accent": get("accent", "#76a8ff"),
+            "userFg": get("ansi4", "#96b2d7"),
+            "border": get("border", "#30363d"),
+            "muted": get("muted", "#8b949e"),
+            "dim": get("dim", "#6e7681"),
+            "success": get("ansi2", "#a6bd91"),
+            "warning": get("working", "#e5c07b"),
+            "error": get("blocked", "#f0705f"),
+            "addFg": get("ansi2", "#a6bd91"),
+            "delFg": get("ansi1", "#dc8c95"),
+        },
+        "code": {
+            "comment": get("dim", "#6e7681"),
+            "keyword": get("ansi5", "#b5a2ce"),
+            "string": get("ansi2", "#a6bd91"),
+            "number": get("ansi3", "#d8be87"),
+            "function": get("ansi4", "#96b2d7"),
+            "type": get("ansi6", "#8cbdc3"),
+        }
+    });
+    let file = themes_dir.join("kestrel.json");
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        let _ = crate::persist::write_atomic(&file, format!("{text}\n").as_bytes());
+    }
 }
 
 /// The zoom a first start picks: the system's text size (GNOME's large text,

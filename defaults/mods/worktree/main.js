@@ -7,7 +7,19 @@ import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, exec, home, shared } from "herdr";
 
 const WORKTREE_AGENTS = [
-  ["antigravity", "Antigravity", () => { const m = shared("vertex")?.model?.trim(); return m ? ["agy", "--model", m] : ["agy"]; }],
+  [
+    "antigravity",
+    "Antigravity",
+    () => {
+      const vx = { model: "", effort: "", mode: "", shared_server: false, ...(shared("vertex") ?? {}) };
+      const argv = ["agy"];
+      if (vx.shared_server) argv.push("--server");
+      if (vx.model?.trim()) argv.push("--model", vx.model.trim());
+      if (vx.effort?.trim()) argv.push("--effort", vx.effort.trim());
+      if (vx.mode?.trim()) argv.push("--mode", vx.mode.trim());
+      return argv;
+    },
+  ],
   ["claude", "Claude", () => ["claude"]],
   ["codex", "Codex", () => ["codex", "--no-daemon"]],
   ["gemini", "Gemini", () => ["gemini"]],

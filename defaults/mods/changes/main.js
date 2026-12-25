@@ -195,6 +195,67 @@ export default class Changes extends View {
     cx.notify();
   }
 
+  aiCommitMessage(cx) {
+    if (!this.files.length || !this.root || this.aiBusy) return;
+    const root = this.root, on = this.on;
+    this.aiBusy = true;
+    this.note = "Generating commit message with headless agy…";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const diffRes = await exec("git", ["diff", "--staged"], { cwd: root, on, timeout: 5000 }).catch(() => null);
+        let diff = (diffRes?.stdout || "").trim();
+        if (!diff) {
+          const wt = await exec("git", ["diff", "HEAD"], { cwd: root, on, timeout: 5000 }).catch(() => null);
+          diff = (wt?.stdout || "").trim();
+        }
+        const statusRes = await exec("git", ["status", "--short"], { cwd: root, on, timeout: 4000 }).catch(() => null);
+        const summary = `${(statusRes?.stdout || "").trim()}\n\n${diff}`.slice(0, 12000);
+        const prompt = `Write one concise Conventional Commits subject line (<=72 chars, imperative mood, no trailing period, no quotes) for these git changes:\n\n${summary}`;
+        const schema = JSON.stringify({ type: "object", properties: { message: { type: "string" } }, required: ["message"] });
+        const r = await exec(
+          "agy",
+          ["-p", prompt, "--disable-slash-commands", "--output-format", "json", "--json-schema", schema, "--print-timeout", "25s"],
+          { cwd: root, on, timeout: 28000 },
+        ).catch(() => null);
+        let msg = "";
+        if (r?.code === 0 && r.stdout) {
+          try {
+            const outer = JSON.parse(r.stdout.trim());
+            const candidate = outer?.result ?? outer?.response ?? outer?.text ?? outer;
+            if (typeof candidate === "string") {
+              try {
+                const inner = JSON.parse(candidate);
+                msg = String(inner?.message || "").trim();
+              } catch {
+                msg = candidate.trim().split("\n")[0];
+              }
+            } else if (candidate && typeof candidate === "object") {
+              msg = String(candidate.message || "").trim();
+            }
+          } catch {
+            msg = r.stdout.trim().split("\n").pop()?.trim() || "";
+          }
+        }
+        msg = msg.replace(/^["'`]+|["'`]+$/g, "").split("\n")[0].trim();
+        if (msg) {
+          this.message = msg;
+          this.input.set_value(msg);
+          this.note = null;
+        } else {
+          this.note = "agy headless unavailable — used quick auto-message.";
+          this.autoMessage(cx);
+        }
+      } catch {
+        this.note = "agy headless unavailable — used quick auto-message.";
+        this.autoMessage(cx);
+      } finally {
+        this.aiBusy = false;
+      }
+      cx.notify();
+    });
+  }
+
   askAgentReview(cx, targetFile = null) {
     const activeSpace = spaces().find((s) => s.active);
     const prompt = targetFile
@@ -214,8 +275,14 @@ export default class Changes extends View {
         cx.notify();
       });
     } else {
-      const m = shared("vertex")?.model?.trim();
-      const argv = m ? ["agy", "--model", m] : ["agy"];
+      const vx = { model: "", effort: "", mode: "", shared_server: false, ...(shared("vertex") ?? {}) };
+      const argv = [
+        "agy",
+        ...(vx.shared_server ? ["--server"] : []),
+        ...(vx.model?.trim() ? ["--model", vx.model.trim()] : []),
+        ...(vx.effort?.trim() ? ["--effort", vx.effort.trim()] : []),
+        ...(vx.mode?.trim() ? ["--mode", vx.mode.trim()] : []),
+      ];
       run("tab.new", { name: "Antigravity", space: activeSpace?.id, folder: this.root, argv, task: prompt });
     }
     cx.notify();
@@ -418,9 +485,9 @@ export default class Changes extends View {
               .text_size(11.5)
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .cursor_pointer()
-              .tooltip("Auto-generate conventional commit message from changed files")
-              .on_click((_e, cx) => this.autoMessage(cx))
-              .child("✨ Auto"),
+              .tooltip("Generate commit message with headless agy -p (falls back to quick auto-message)")
+              .on_click((_e, cx) => this.aiCommitMessage(cx))
+              .child(this.aiBusy ? "✨ …" : "✨ AI"),
           ),
         )
         .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));

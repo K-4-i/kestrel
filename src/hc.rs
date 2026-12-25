@@ -427,7 +427,7 @@ impl Core {
     /// Starts a program in a new core terminal and returns its address (`tN`).
     /// Starts a terminal, here or on another machine (`on`: its name in `hc machine ls`).
     pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
-        let mut env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+        let mut env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr", "AGY_CLI_OSC7501": "on"});
         if on.is_none()
             && let Some(map) = env.as_object_mut()
         {
@@ -534,7 +534,6 @@ impl Drop for Core {
 /// Vertex AI & Antigravity (`agy`) environment variables from `shared.json` (`vertex` key).
 pub fn vertex_env() -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
-    out.insert("AGY_CLI_OSC7501".into(), "on".into());
     let shared_path = crate::mods::app_dir().join("shared.json");
     let cfg = std::fs::read_to_string(&shared_path)
         .ok()

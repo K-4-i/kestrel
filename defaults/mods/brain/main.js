@@ -57,6 +57,23 @@ function dirName(p) {
   return idx > 0 ? p.slice(0, idx) : "/";
 }
 
+function convIdFromPath(p) {
+  if (!p) return "";
+  const m = String(p).match(/\/brain\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i);
+  return m ? m[1] : "";
+}
+
+function buildAgyArgv(extra = []) {
+  const vx = { model: "", effort: "", mode: "", shared_server: false, ...(shared("vertex") ?? {}) };
+  const argv = ["agy"];
+  if (vx.shared_server) argv.push("--server");
+  argv.push(...extra);
+  if (vx.model?.trim()) argv.push("--model", vx.model.trim());
+  if (vx.effort?.trim()) argv.push("--effort", vx.effort.trim());
+  if (vx.mode?.trim()) argv.push("--mode", vx.mode.trim());
+  return argv;
+}
+
 export default class Brain extends View {
   init(_props, cx) {
     const p = props() || {};
@@ -95,6 +112,8 @@ export default class Brain extends View {
     this.content = "";
     this.watchedDir = null;
     this.lastCwd = null;
+    this.convBusy = false;
+    this.convStatus = "";
 
     if (home() !== "/fixture") {
       if (this.isModalSwarm || this.mode === "swarm") {
@@ -702,6 +721,7 @@ export default class Brain extends View {
     const shown = this.filteredItems();
     const sel = this.selected;
     const selExt = extOf(sel?.path);
+    const selConvId = sel?.kind === "antigravity" ? convIdFromPath(sel?.path) : "";
     const canToggleRaw = Boolean(sel && (MD_EXTS.has(selExt) || selExt === "svg" || selExt === "json"));
     const badgeColor = (item) =>
       item.isImage ? t.ansi5 : item.kind === "antigravity" ? t.accent : item.kind === "claude" ? t.working : t.ansi2;
@@ -763,7 +783,59 @@ export default class Brain extends View {
                 })
                 .child(flabel);
             }),
+          )
+          .child(div().flex_1())
+          .child(
+            actionBtn(
+              "br-conv-compact",
+              this.convBusy ? "Compacting…" : "🗜 Compact",
+              "Shrink idle Antigravity conversations (`agy conversations compact`)",
+              (_e, cx) => {
+                if (this.convBusy || home() === "/fixture") return;
+                this.convBusy = true;
+                this.convStatus = "Running agy conversations compact…";
+                cx.notify();
+                cx.spawn(async (cx) => {
+                  try {
+                    const r = await exec("sh", ["-c", 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; agy conversations compact 2>&1'], { on: loc.on, timeout: 30000 });
+                    const line = (r.stdout || r.stderr || "").trim().split("\n").pop() || "";
+                    this.convStatus = r.code === 0 ? (line || "Conversations compacted.") : (line || "Compact failed.");
+                  } catch (e) {
+                    this.convStatus = `Compact error: ${e}`;
+                  } finally {
+                    this.convBusy = false;
+                  }
+                  cx.notify();
+                });
+              },
+            ),
           ),
+      )
+      .when(Boolean(this.convStatus), (el) =>
+        el.child(
+          h_flex()
+            .px(10)
+            .py(3)
+            .bg(t.raised)
+            .border_b(1)
+            .border_color(t.border)
+            .items_center()
+            .justify_between()
+            .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.muted).child(this.convStatus))
+            .child(
+              div()
+                .id("br-conv-status-x")
+                .px(4)
+                .text_size(10.5)
+                .text_color(t.dim)
+                .cursor_pointer()
+                .on_click((_e, cx) => {
+                  this.convStatus = "";
+                  cx.notify();
+                })
+                .child("×"),
+            ),
+        ),
       )
       .child(
         // Artifacts list
@@ -860,6 +932,22 @@ export default class Brain extends View {
               h_flex()
                 .gap(4)
                 .items_center()
+                .when(Boolean(selConvId), (sub) =>
+                  sub.child(
+                    actionBtn(
+                      "brain-resume-conv",
+                      "▶ Resume",
+                      `Resume Antigravity conversation ${selConvId.slice(0, 8)} in a new tab (agy -r)`,
+                      () =>
+                        run("tab.new", {
+                          name: `Resume ${selConvId.slice(0, 8)}`,
+                          space: loc.space,
+                          folder: loc.cwd,
+                          argv: buildAgyArgv(["-r", selConvId]),
+                        }),
+                    ),
+                  ),
+                )
                 .when(canToggleRaw, (sub) =>
                   sub.child(
                     actionBtn(

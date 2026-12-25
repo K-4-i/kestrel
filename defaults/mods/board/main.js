@@ -75,14 +75,23 @@ function shortPath(p) {
   return p;
 }
 
+function buildAgyArgv(extra = []) {
+  const vx = { model: "", effort: "", mode: "", shared_server: false, ...(shared("vertex") ?? {}) };
+  const argv = ["agy"];
+  if (vx.shared_server) argv.push("--server");
+  argv.push(...extra);
+  if (vx.model?.trim()) argv.push("--model", vx.model.trim());
+  if (vx.effort?.trim()) argv.push("--effort", vx.effort.trim());
+  if (vx.mode?.trim()) argv.push("--mode", vx.mode.trim());
+  return argv;
+}
+
 function resumeCommandFor(s) {
-  const vx = { model: "", ...(shared("vertex") ?? {}) };
   const app = (s?.app || "antigravity").toLowerCase();
   let cmd = "agy -c";
   if (app === "antigravity" || app === "agy") {
-    cmd = vx.model?.trim()
-      ? `agy -c --model '${vx.model.trim().replace(/'/g, "'\\''")}'`
-      : "agy -c";
+    const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+    cmd = buildAgyArgv(["-c"]).map((p, i) => (i === 0 || p.startsWith("-") ? p : q(p))).join(" ");
   } else if (app === "claude" || app === "claude-code") {
     cmd = "claude --continue";
   } else if (app === "codex") {
@@ -881,8 +890,7 @@ export default class Board extends View {
     const savedCount = Object.keys(savedMap).length;
     const restorable = this.restorableList(allAgents, allPanes, savedMap);
     const autoRestoreOn = Boolean(shared("autoRestoreSessions"));
-    const vx = { model: "", ...(shared("vertex") ?? {}) };
-    const agyArgv = vx.model?.trim() ? ["agy", "--model", vx.model.trim()] : ["agy"];
+    const agyArgv = buildAgyArgv();
 
     const counts = {
       blocked: list.filter((a) => this.effectiveStatus(a) === "blocked").length,
@@ -991,6 +999,21 @@ export default class Board extends View {
                   )
                   .child(svg("mods/brain/swarm.svg").size(12).text_color(t.accent))
                   .child("Swarm"),
+              )
+              .child(
+                div()
+                  .id("bd-open-agentview")
+                  .px(7)
+                  .py(2)
+                  .rounded(5)
+                  .bg(t.raised)
+                  .text_size(11)
+                  .text_color(t.foreground)
+                  .hover((s) => s.bg(t.selected))
+                  .cursor_pointer()
+                  .tooltip("Open Antigravity 1.6 Agent View (--needs-you)")
+                  .on_click(() => run("tab.new", { name: "Agent View", space: activeSpace?.id, argv: ["agy", "agentview", "--needs-you"] }))
+                  .child("Agent View"),
               )
               .child(
                 div()

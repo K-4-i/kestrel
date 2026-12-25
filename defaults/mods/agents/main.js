@@ -71,14 +71,23 @@ function shortPath(p) {
   return p;
 }
 
+function buildAgyArgv(extra = []) {
+  const vx = { model: "", effort: "", mode: "", shared_server: false, ...(shared("vertex") ?? {}) };
+  const argv = ["agy"];
+  if (vx.shared_server) argv.push("--server");
+  argv.push(...extra);
+  if (vx.model?.trim()) argv.push("--model", vx.model.trim());
+  if (vx.effort?.trim()) argv.push("--effort", vx.effort.trim());
+  if (vx.mode?.trim()) argv.push("--mode", vx.mode.trim());
+  return argv;
+}
+
 function resumeCommandFor(s) {
-  const vx = { model: "", ...(shared("vertex") ?? {}) };
   const app = (s?.app || "antigravity").toLowerCase();
   let cmd = "agy -c";
   if (app === "antigravity" || app === "agy") {
-    cmd = vx.model?.trim()
-      ? `agy -c --model '${vx.model.trim().replace(/'/g, "'\\''")}'`
-      : "agy -c";
+    const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+    cmd = buildAgyArgv(["-c"]).map((p, i) => (i === 0 || p.startsWith("-") ? p : q(p))).join(" ");
   } else if (app === "claude" || app === "claude-code") {
     cmd = "claude --continue";
   } else if (app === "codex") {
@@ -1008,8 +1017,7 @@ export default class Agents extends View {
                       .cursor_pointer()
                       .tooltip("Start Antigravity (Vertex AI)")
                       .on_click(() => {
-                        const vx = { model: "", ...(shared("vertex") ?? {}) };
-                        const argv = vx.model?.trim() ? ["agy", "--model", vx.model.trim()] : ["agy"];
+                        const argv = buildAgyArgv();
                         const space = spaces().find((s) => s.active);
                         run("tab.new", { name: "Antigravity", space: space?.id, argv });
                       })

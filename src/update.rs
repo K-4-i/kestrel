@@ -1,19 +1,15 @@
 // Modified by Kestrel Contributors (2026) from upstream Herdr (herdr-app, Apache-2.0). See NOTICE.
-//! The app's own updates. An installed app (Linux: `~/.local/share/herdr-app`,
-//! macOS: `Herdr.app`) checks `releases.herdr.dev/app/latest.json` a little
-//! after it opens and every hour, downloads a newer build for this
-//! machine, checks its sha256 and unpacks it next to itself (`<install>.new`).
-//! The frame then shows "Restart"; the swap happens on restart or the next
-//! quit, or before opening the next window after a crash. The first start
-//! after a swap runs `hc update` for the core.
+//! The app's own updates. A packaged release build (`KESTREL_RELEASE=1` via
+//! `scripts/package`) checks Kestrel's GitHub Releases manifest (`latest.json`)
+//! a little after it opens and every hour, downloads a newer build for this
+//! machine, verifies its sha256, and unpacks it next to itself (`<install>.new`).
+//! The frame then shows "Restart to update"; the swap happens on restart or the
+//! next quit, or before opening the next window after a crash. The first start
+//! after a swap updates `herdr-core` (`hc`) if needed while keeping terminals alive.
 //!
-//! A build from source never updates: only `scripts/package` (the release
-//! builds) sets `HERDR_APP_RELEASE`. `scripts/install-macos` makes a
-//! Herdr.app too, so the install's shape alone can't tell.
-//!
-//! The core is checked on the same clock (`core/latest.json`): a newer core
-//! of the same generation is offered (also applied after an app update), unless
-//! a package manager owns it. Within a generation a newer core only adds.
+//! A local build from source (`cargo run` / `scripts/install-macos`) never
+//! auto-overwrites itself unless `KESTREL_RELEASES_URL` or `HERDR_RELEASES_URL`
+//! is set explicitly.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -36,17 +32,19 @@ fn find_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let dir = exe.parent()?;
     if cfg!(target_os = "macos") {
-        // Herdr.app/Contents/MacOS/Herdr
+        // Kestrel.app/Contents/MacOS/Kestrel (or legacy Herdr.app)
         let bundle = dir.parent()?.parent()?;
         (bundle.extension()? == "app").then(|| bundle.to_path_buf())
     } else {
         // The release folder holds the binary and its icon; cargo's target/ doesn't.
-        dir.join("herdr-app.svg").is_file().then(|| dir.to_path_buf())
+        (dir.join("kestrel.png").is_file() || dir.join("herdr-app.svg").is_file()).then(|| dir.to_path_buf())
     }
 }
 
 /// The folder or bundle name inside a release tarball.
-const PACKED: &str = if cfg!(target_os = "macos") { "Herdr.app" } else { "herdr-app" };
+const PACKED: &str = if cfg!(target_os = "macos") { "Kestrel.app" } else { "kestrel" };
+const LEGACY_PACKED: &str = if cfg!(target_os = "macos") { "Herdr.app" } else { "herdr-app" };
+pub const DEFAULT_RELEASES_URL: &str = "https://github.com/K-4-i/kestrel/releases/latest/download";
 
 fn beside(root: &Path, suffix: &str) -> PathBuf {
     let mut name = root.file_name().unwrap_or_default().to_os_string();
@@ -71,7 +69,19 @@ fn target() -> String {
 }
 
 fn releases() -> String {
-    std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into())
+    std::env::var("KESTREL_RELEASES_URL")
+        .or_else(|_| std::env::var("HERDR_RELEASES_URL"))
+        .unwrap_or_else(|_| DEFAULT_RELEASES_URL.into())
+}
+
+fn manifest_urls(releases: &str, version: Option<&str>) -> (String, String) {
+    let base = releases.trim_end_matches('/');
+    if base.ends_with("/download") {
+        (format!("{base}/latest.json"), format!("{base}/changelog.md"))
+    } else {
+        let ver = version.unwrap_or("");
+        (format!("{base}/app/latest.json"), format!("{base}/app/{ver}/changelog.md"))
+    }
 }
 
 /// The version downloaded and waiting for a restart.
@@ -118,10 +128,14 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
 }
 
 pub(crate) fn checks_app() -> Option<PathBuf> {
-    root().filter(|_| std::env::var_os("HERDR_RELEASES_URL").is_some())
+    root().filter(|_| {
+        option_env!("KESTREL_RELEASE").is_some()
+            || std::env::var_os("KESTREL_RELEASES_URL").is_some()
+            || std::env::var_os("HERDR_RELEASES_URL").is_some()
+    })
 }
 
-/// Only checks the core when pointed at an explicit release server.
+/// Only checks upstream core/latest.json when HERDR_RELEASES_URL is explicitly configured.
 fn checks_core() -> bool {
     std::env::var_os("HERDR_RELEASES_URL").is_some()
 }
@@ -271,16 +285,17 @@ fn check(root: &Path) -> Result<Option<String>, String> {
 }
 
 fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
-    let path = "app/latest.json";
-    let text = curl_text(&format!("{releases}/{path}"))?;
-    let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
+    let (manifest_url, _) = manifest_urls(releases, None);
+    let text = curl_text(&manifest_url)?;
+    let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{manifest_url}: {e}"))?;
+    let version = manifest["version"].as_str().ok_or(format!("{manifest_url}: no version"))?;
     if !newer(version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
     // Notes are optional: a missing feed must never hold up the update.
+    let (_, changelog_url) = manifest_urls(releases, Some(version));
     if !crate::update_notes::has(version)
-        && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
+        && let Ok(text) = curl_text(&changelog_url)
     {
         crate::update_notes::cache(&text);
     }
@@ -292,7 +307,7 @@ fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
     let (Some(url), Some(sha)) = (entry["url"].as_str(), entry["sha256"].as_str()) else {
         return Ok(None);
     };
-    tracing::info!("downloading Herdr {version}");
+    tracing::info!("downloading Kestrel {version}");
     let work = beside(root, ".download");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -319,7 +334,7 @@ fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
         return Err("the download is damaged (checksum mismatch)".into());
     }
     run(crate::spawn::command(system("tar")).arg("-xzf").arg(&tarball).arg("-C").arg(work))?;
-    let app = work.join(PACKED);
+    let app = if work.join(PACKED).exists() { work.join(PACKED) } else { work.join(LEGACY_PACKED) };
     if cfg!(target_os = "macos") {
         // Authority is absent at -dv, even for a Developer ID release.
         let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().map_err(|e| format!("codesign: {e}"))?;
@@ -387,20 +402,34 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 
 fn exe_in(app: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
-        app.join("Contents/MacOS/Herdr")
+        let kestrel = app.join("Contents/MacOS/Kestrel");
+        if kestrel.exists() || !app.join("Contents/MacOS/Herdr").exists() {
+            kestrel
+        } else {
+            app.join("Contents/MacOS/Herdr")
+        }
     } else {
-        app.join(format!("herdr-app{}", std::env::consts::EXE_SUFFIX))
+        let kestrel = app.join(format!("kestrel{}", std::env::consts::EXE_SUFFIX));
+        if kestrel.exists() || !app.join(format!("herdr-app{}", std::env::consts::EXE_SUFFIX)).exists() {
+            kestrel
+        } else {
+            app.join(format!("herdr-app{}", std::env::consts::EXE_SUFFIX))
+        }
     }
 }
 
-/// What `herdr-app --version` says in this folder or bundle (`0.2.0`).
+/// What `kestrel --version` / `herdr-app --version` says in this folder or bundle (`0.3.0`).
 fn version_of(app: &Path) -> Option<String> {
     let out = crate::spawn::command(exe_in(app)).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         return None;
     }
-    text.trim().strip_prefix("herdr-app ").map(str::to_owned)
+    let trimmed = text.trim();
+    trimmed
+        .strip_prefix("herdr-app ")
+        .or_else(|| trimmed.strip_prefix("kestrel "))
+        .map(str::to_owned)
 }
 
 /// `a` is a later version than `b` (semver; `0.2.0-rc.1` comes before `0.2.0`).
@@ -535,9 +564,13 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
     let Some(root) = root() else { return false };
     // LaunchServices need not preserve the startup guard or an isolated home.
     let open = if cfg!(target_os = "macos") {
-        if expected.is_some() { "exec \"$1/Contents/MacOS/Herdr\"" } else { "open \"$1\"" }
+        if expected.is_some() {
+            "if [ -x \"$1/Contents/MacOS/Kestrel\" ]; then exec \"$1/Contents/MacOS/Kestrel\"; else exec \"$1/Contents/MacOS/Herdr\"; fi"
+        } else {
+            "open \"$1\""
+        }
     } else {
-        "exec \"$1/herdr-app\""
+        "if [ -x \"$1/kestrel\" ]; then exec \"$1/kestrel\"; else exec \"$1/herdr-app\"; fi"
     };
     let script = format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open}");
     let spawned = {
@@ -798,5 +831,15 @@ mod tests {
     #[test]
     fn sha256_is_hex() {
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn manifest_urls_support_github_releases_and_custom_servers() {
+        let (gh_m, gh_c) = manifest_urls(DEFAULT_RELEASES_URL, Some("0.3.0"));
+        assert_eq!(gh_m, "https://github.com/K-4-i/kestrel/releases/latest/download/latest.json");
+        assert_eq!(gh_c, "https://github.com/K-4-i/kestrel/releases/latest/download/changelog.md");
+        let (srv_m, srv_c) = manifest_urls("http://127.0.0.1:8080", Some("0.3.0"));
+        assert_eq!(srv_m, "http://127.0.0.1:8080/app/latest.json");
+        assert_eq!(srv_c, "http://127.0.0.1:8080/app/0.3.0/changelog.md");
     }
 }

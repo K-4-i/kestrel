@@ -62,14 +62,20 @@ export default class NewMenu extends View {
     const t = theme();
     const space = spaces().find(s => s.active);
     const custom = this.customName?.trim();
-    const vx = { enabled: false, project: "", location: "global", model: "", ...(shared("vertex") ?? {}) };
+    const vx = { enabled: false, project: "", location: "global", model: "", shared_server: false, effort: "", mode: "", hub_port: "4400", ...(shared("vertex") ?? {}) };
     const agyArgv = (runArgs) => {
-      if (runArgs?.[0] === "agy" && vx.model?.trim()) return ["agy", "--model", vx.model.trim()];
-      return runArgs;
+      if (runArgs?.[0] !== "agy") return runArgs;
+      const out = ["agy"];
+      if (vx.shared_server) out.push("--server");
+      if (runArgs.length > 1) out.push(...runArgs.slice(1));
+      if (vx.model?.trim()) out.push("--model", vx.model.trim());
+      if (vx.effort?.trim()) out.push("--effort", vx.effort.trim());
+      if (vx.mode?.trim()) out.push("--mode", vx.mode.trim());
+      return out;
     };
     const installed = this.agents.filter(a => a.installed);
     const choices = [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
-    return v_flex().min_h(0).w_full().h(Math.min(580, 267 + Math.max(1, choices.length) * 31)).bg(t.popover).p(5).text_size(12.8)
+    return v_flex().min_h(0).w_full().h(Math.min(620, 329 + Math.max(1, choices.length) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (this.nameFocused) return;
@@ -99,6 +105,8 @@ export default class NewMenu extends View {
       )
       .child(this.row("terminal", svg("icons/shell.svg").size(14), custom ? `Terminal (“${custom}”)` : "Terminal", () => run("tab.new", { space: space?.id, ...(custom ? { name: custom } : {}) }), shortcut("tab.new")))
       .child(this.row("artifacts-tab", svg("mods/brain/brain.svg").size(14).text_color(t.accent), custom ? `Artifacts & Notes (“${custom}”)` : "Artifacts & Notes Studio", () => run("tab.new", { name: custom || "Artifacts", space: space?.id, mod: "brain", props: { mode: "artifacts" } }), "Markdown · Mermaid", Boolean(space)))
+      .child(this.row("agy-agentview", image("icons/antigravity.svg").size(14), "Antigravity Agent View", () => run("tab.new", { name: custom || "Agent View", space: space?.id, argv: ["agy", "agentview", "--needs-you"] }), "agy 1.6", Boolean(space)))
+      .child(this.row("agy-hub", svg("mods/brain/swarm.svg").size(14).text_color(t.accent), `Antigravity Web Hub (:${(vx.hub_port || "4400").trim() || "4400"})`, () => run("tab.new", { name: custom || "Antigravity Hub", space: space?.id, argv: ["agy", "--hub", "--hub-port", (vx.hub_port || "4400").trim() || "4400"] }), "--hub", Boolean(space)))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.key === "antigravity" && vx.enabled ? "Antigravity (Vertex AI)" : a.name,

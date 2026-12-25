@@ -48,7 +48,7 @@ for notice in LICENSE NOTICE THIRD-PARTY-NOTICES; do
   [[ -s $notice ]] || { echo "package: $notice is missing or empty" >&2; exit 1; }
 done
 
-cargo build --release --locked ${triple:+--target "$triple"}
+KESTREL_RELEASE=1 cargo build --release --locked ${triple:+--target "$triple"}
 
 if [[ $os == linux ]]; then export TMPDIR=${TMPDIR:-/var/tmp}; fi
 work=$(mktemp -d)

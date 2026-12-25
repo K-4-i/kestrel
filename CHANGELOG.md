@@ -1,5 +1,17 @@
 # Kestrel & Upstream Herdr Changelog
 
+## [0.3.0] - 2026-12-20
+<!-- spotlight macos -->
+
+### New
+- **Antigravity CLI 1.6 Shared Server & Launch Presets:** Toggle `--server` shared local server mode (with live `agy server status` / Start / Stop / Restart controls), refresh models live from `agy models`, and configure default `--effort` (`low`–`xhigh`) and `--mode` (`auto`, `plan`, `accept-edits`) in `Settings › Vertex AI & Antigravity`.
+- **Agent View, Local Web Hub & Remote Control Launchers:** One-click launchers in the Command Palette, `+` New Menu, Fleet Board, and Settings for `agy agentview` (`--needs-you`), `agy --hub` (`:4400`), and `agy remote-control`.
+- **Live Quota Badge & Theme Sync:** Cached `agy usage --json` quota pill and Shared Server indicator in the status bar, plus live Kestrel → `~/.gemini/antigravity-cli/themes/kestrel.json` theme syncing for `agy 1.6` auto-reloading themes.
+- **Brain Resume, Conversation Maintenance & Swarm Studio SQLite Sync:** Resume any Antigravity artifact or Swarm Studio coordinator directly via `agy -r <id>`, compact idle conversations from Brain, and read `agy 1.5.32+` SQLite conversation summaries and mid-run `/swarm` model switches.
+- **Headless AI Commit Messages:** Generate conventional commit messages from staged diffs in `Changes` using headless `agy -p --disable-slash-commands --json-schema` with instant fallback.
+- **In-App Kestrel Upgrades & `agy` CLI Upgrade:** Packaged releases now verify SHA-256 checksums against GitHub Releases (`latest.json`) and offer 1-click **Restart to update**, while `Settings › Updates` also checks GitHub Releases for source builds and provides 1-click `agy update`.
+- **Prebuilt Linux Releases (`linux-x86_64` & `linux-aarch64`) & Linux Installer:** Added multi-arch Linux tarballs with in-app auto-update support to GitHub Releases and updated `scripts/install-linux` with native Kestrel desktop integration and CLI links.
+
 ## [0.2.0] - 2026-11-11
 
 ### Kestrel Release Highlights (Derived from Herdr 0.1.13, Apache-2.0)

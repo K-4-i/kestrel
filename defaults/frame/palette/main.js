@@ -47,6 +47,12 @@ const NAMED = [
   ["terminal.copy", {}, "Terminal", "Copy", "clipboard"],
   ["terminal.paste", {}, "Terminal", "Paste", "clipboard"],
   ["tab.new", { name: "Antigravity", argv: ["agy"] }, "Agent", "New Antigravity agent (Vertex AI)", "agy antigravity vertex gcp agent"],
+  ["tab.new", { name: "Antigravity (Resume)", argv: ["agy", "-c"] }, "Agent", "Antigravity: Resume last conversation", "agy antigravity continue resume last conversation"],
+  ["tab.new", { name: "Agent View", argv: ["agy", "agentview"] }, "Agent", "Antigravity: Open Agent View (All)", "agy agentview dashboard conversations triage"],
+  ["tab.new", { name: "Needs You", argv: ["agy", "agentview", "--needs-you"] }, "Agent", "Antigravity: Agent View (Needs You)", "agy agentview needs you approvals triage"],
+  ["tab.new", { name: "Antigravity Hub", argv: ["agy", "--hub"] }, "Agent", "Antigravity: Start Local Web Hub (:4400)", "agy hub web ui browser port 4400"],
+  ["tab.new", { name: "agy Server", argv: ["agy", "server", "start"] }, "Agent", "Antigravity: Start Shared Local Server", "agy server start shared daemon"],
+  ["tab.new", { name: "Remote Control", argv: ["agy", "remote-control", "start"] }, "Agent", "Antigravity: Start Remote Control", "agy remote control mobile web daemon"],
   ["tab.new", { name: "Swarm Studio", mod: "brain", props: { mode: "swarm" } }, "Agent", "Open Antigravity Swarm Studio", "swarm hive board topology subagents antigravity agy"],
   ["agent.next", {}, "Agent", "Next agent", ""],
   ["agent.prev", {}, "Agent", "Previous agent", ""],
@@ -54,7 +60,8 @@ const NAMED = [
   ["window.maximize", {}, "Window", "Maximize window", "restore"],
   ["window.close", {}, "Window", "Close window", "quit"],
   ["app.settings", {}, "App", "Settings", "preferences options config look font theme sound"],
-  ["app.settings", { section: "vertex" }, "App", "Settings: Vertex AI & Antigravity", "vertex gcp google cloud adc service account agy antigravity"],
+  ["app.settings", { section: "vertex" }, "App", "Settings: Vertex AI & Antigravity", "vertex gcp google cloud adc service account agy antigravity server effort mode"],
+  ["app.settings", { section: "updates" }, "App", "Settings: Updates & Upgrades", "update upgrade kestrel agy release github"],
   ["app.help", {}, "App", "Keys", "keybindings shortcuts help"],
   ["app.welcome", {}, "App", "Welcome", "intro start onboarding"],
   ["app.whats_new", {}, "App", "What's new", "release changes news update"],
@@ -80,13 +87,38 @@ function titleOf(name) {
   return { group: noun.charAt(0).toUpperCase() + noun.slice(1), title: `${verb.replace(/_/g, " ")} ${noun}`.replace(/^./, (c) => c.toUpperCase()) };
 }
 
+function agyRuntimeArgs(baseArgs) {
+  const vx = { model: "", effort: "", mode: "", shared_server: false, hub_port: "4400", ...(shared("vertex") ?? {}) };
+  if (!Array.isArray(baseArgs) || baseArgs[0] !== "agy") return baseArgs;
+  if (baseArgs[1] === "--hub") {
+    const port = (vx.hub_port || "4400").trim() || "4400";
+    return ["agy", "--hub", "--hub-port", port];
+  }
+  if (baseArgs[1] === "agentview" || baseArgs[1] === "server" || baseArgs[1] === "remote-control") {
+    return baseArgs;
+  }
+  const out = ["agy"];
+  if (vx.shared_server) out.push("--server");
+  if (baseArgs.length > 1) out.push(...baseArgs.slice(1));
+  if (vx.model?.trim()) out.push("--model", vx.model.trim());
+  if (vx.effort?.trim()) out.push("--effort", vx.effort.trim());
+  if (vx.mode?.trim()) out.push("--mode", vx.mode.trim());
+  return out;
+}
+
 // Every entry for the state we're in now.
 function entries() {
   const known = new Set(commands().map((c) => c.name));
   const mac = win()?.platform === "macos";
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
-    .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
+    .map(([name, args, group, title, words]) => ({
+      name,
+      args: args?.argv?.[0] === "agy" ? { ...args, argv: agyRuntimeArgs(args.argv) } : args,
+      group,
+      title,
+      words,
+    }));
   for (const l of layouts()) {
     const t = { main: "Kestrel", board: "Fleet Board", terminals: "Terminals", win98: "Kestrel 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
     list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });

@@ -3,11 +3,22 @@
 // and invoke_subagent runs (Overview, 2D SVG Topology, Message Board, and Live Members).
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { agents, spaces, exec, hc, openOverlay, home, theme, run } from "herdr";
+import { agents, spaces, exec, hc, openOverlay, home, theme, run, shared } from "herdr";
 import { fnv1a, ensureSvgAsset, ensureImageAsset } from "./doc-render.js";
 
+function buildAgyArgv(extra = []) {
+  const vx = { model: "", effort: "", mode: "", shared_server: false, ...(shared("vertex") ?? {}) };
+  const argv = ["agy"];
+  if (vx.shared_server) argv.push("--server");
+  argv.push(...extra);
+  if (vx.model?.trim()) argv.push("--model", vx.model.trim());
+  if (vx.effort?.trim()) argv.push("--effort", vx.effort.trim());
+  if (vx.mode?.trim()) argv.push("--mode", vx.mode.trim());
+  return argv;
+}
+
 const SWARM_PY_SCRIPT = `
-import json, os, pathlib, re, time, sys
+import json, os, pathlib, re, sqlite3, time, sys
 
 cwd = sys.argv[1] if len(sys.argv) > 1 else ""
 target_id = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -217,13 +228,73 @@ def workflow_desc_from_transcript(cd):
         pass
     return ""
 
+def load_sqlite_summaries(app_dir):
+    """Read agy 1.5.32+ SQLite conversation summaries (read-only) for fresher titles, models & mtimes."""
+    out = {}
+    db_files = []
+    for sub in (app_dir, app_dir / "conversations", app_dir / "db"):
+        try:
+            if not sub.is_dir():
+                continue
+            for p in sub.iterdir():
+                if p.is_file() and p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+                    db_files.append(p)
+        except Exception:
+            pass
+    for dbp in db_files[:4]:
+        con = None
+        try:
+            con = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=0.3)
+            cur = con.cursor()
+            tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            for tbl in tables:
+                if not re.match(r"^[A-Za-z0-9_]+$", tbl):
+                    continue
+                cols = [r[1] for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()]
+                low = {c.lower(): c for c in cols}
+                id_col = low.get("conversation_id") or low.get("cascade_id") or low.get("id")
+                title_col = low.get("title") or low.get("summary") or low.get("name")
+                model_col = low.get("model") or low.get("active_model") or low.get("applied_model")
+                ts_col = low.get("updated_at") or low.get("last_modified") or low.get("modified_at") or low.get("mtime")
+                if not id_col or not (title_col or model_col or ts_col):
+                    continue
+                sel = [id_col, title_col or "''", model_col or "''", ts_col or "0"]
+                rows = cur.execute(f"SELECT {', '.join(sel)} FROM {tbl} LIMIT 500").fetchall()
+                for cid, title, model, ts in rows:
+                    cid = str(cid or "").strip()
+                    if len(cid) < 8:
+                        continue
+                    rec = out.setdefault(cid, {})
+                    if title and not rec.get("title"):
+                        rec["title"] = clean_one_line(title, 64)
+                    if model and not rec.get("model"):
+                        rec["model"] = str(model).strip()
+                    try:
+                        tv = float(ts or 0)
+                        if tv > 1e12:
+                            tv /= 1000.0
+                        if tv > rec.get("mtime", 0):
+                            rec["mtime"] = tv
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+    return out
+
 for app_dir in app_dirs:
     brain_dir = app_dir / "brain"
+    sql_summaries = load_sqlite_summaries(app_dir)
     conv_dirs = []
     try:
         for cd in brain_dir.iterdir():
             if cd.is_dir():
-                mt = conv_activity_mtime(cd)
+                mt = max(conv_activity_mtime(cd), float(sql_summaries.get(cd.name, {}).get("mtime") or 0.0))
                 if mt > 0:
                     conv_dirs.append((mt, cd))
     except Exception:
@@ -254,7 +325,8 @@ for app_dir in app_dirs:
                     except Exception:
                         pass
         ws = in_workspace(cd)
-        title = str(roster.get("title") or "").strip() or f"Swarm {cd.name[:8]}"
+        sql_title = str(sql_summaries.get(cd.name, {}).get("title") or "").strip()
+        title = str(roster.get("title") or "").strip() or sql_title or f"Swarm {cd.name[:8]}"
         non_sys = [k for k, v in members_dict.items() if (v.get("role") in (None, "", "worker", "coordinator") and not ROLE_WORKER_RE.match(k))]
         candidates.append({
             "id": cd.name,
@@ -465,7 +537,8 @@ def build_native_detail(cand):
             state = "waiting" if m.get("wake_mode") in ("mentions", "anything") and tinfo["mtime"] == 0 else "working"
 
         unread = max(0, head_seq - int(m.get("last_read_seq") or 0)) if not killed else 0
-        model_name = str(m.get("applied_model") or m.get("model") or m.get("desired_model") or "").strip()
+        # agy 1.6.0 updates desired_model / current_model / applied_model on mid-run model switches
+        model_name = str(m.get("current_model") or m.get("applied_model") or m.get("desired_model") or m.get("model") or "").strip()
         if "MODEL_" in model_name:
             model_name = model_name.split("MODEL_")[-1].lower().replace("_", "-")
         members_out.append({
@@ -2422,6 +2495,32 @@ export function renderSwarmStudio(t, state, loc, cx, opts = {}) {
           h_flex()
             .gap(4)
             .items_center()
+            .when(Boolean(act?.id), (el) =>
+              el.child(
+                div()
+                  .id(`${idPfx}-resume`)
+                  .px(6)
+                  .py(3)
+                  .rounded(5)
+                  .bg(t.raised)
+                  .border(1)
+                  .border_color(t.border)
+                  .text_size(10.5)
+                  .text_color(t.foreground)
+                  .hover((s) => s.bg(t.selected))
+                  .cursor_pointer()
+                  .tooltip(`Resume coordinator ${act.id.slice(0, 8)} in a new tab (agy -r)`)
+                  .on_click(() =>
+                    run("tab.new", {
+                      name: `Swarm ${act.id.slice(0, 8)}`,
+                      space: loc?.space,
+                      folder: loc?.cwd,
+                      argv: buildAgyArgv(["-r", act.id]),
+                    }),
+                  )
+                  .child("▶ Resume"),
+              ),
+            )
             .when(Boolean(activeAgy), (el) =>
               el.child(
                 div()

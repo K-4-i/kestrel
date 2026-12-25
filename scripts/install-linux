@@ -1,28 +1,83 @@
 #!/bin/bash
-# Points ~/.local/bin/herdr-app at this checkout's release build and adds the
-# launcher entry with the Herdr icon. Re-run after moving the checkout.
+# Modified by Kestrel Contributors (2026) from upstream Herdr (herdr-app, Apache-2.0). See NOTICE.
+#
+# One-command Linux bootstrapper & installer for Kestrel:
+#   1. Initializes vendor/ghostty submodule if needed
+#   2. Verifies Rust (cargo) and Zig 0.16
+#   3. Installs herdr-core (hc) into ~/.local/bin if not already installed
+#   4. Builds release binary, bundles Apache-2.0 notices, installs desktop launcher & CLI links
 set -euo pipefail
 
 [[ $(uname -s) == Linux ]] || { echo 'This installer is for Linux.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
+
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+# 1. Submodules (vendor/ghostty)
+if [[ ! -f vendor/ghostty/build.zig ]]; then
+  echo "==> Initializing vendor/ghostty git submodule..."
+  git submodule update --init --depth 1
+fi
+
+# 2. Build prerequisites check
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "Error: Rust (1.95.0+) is required. Install via:" >&2
+  echo "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+  exit 1
+fi
+if ! command -v "${ZIG:-zig}" >/dev/null 2>&1; then
+  echo "Error: Zig 0.16.0 is required to compile libghostty-vt." >&2
+  echo "  Install Zig 0.16.0 (or set ZIG=/path/to/zig) and re-run ./scripts/install-linux" >&2
+  exit 1
+fi
+
+# 3. Ensure herdr-core (`hc`) background terminal engine is available
+mkdir -p "$HOME/.local/bin"
+if ! command -v hc >/dev/null 2>&1 && [[ ${SKIP_CORE_INSTALL:-0} != 1 ]]; then
+  echo "==> Installing herdr-core (hc) background terminal engine..."
+  curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+fi
+
+# 4. Build Kestrel release binary
+echo "==> Building Kestrel (release)..."
 cargo build --release
 
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
-ln -sfn "$PWD/target/release/herdr-app" "$HOME/.local/bin/herdr-app"
-cp assets/icons/herdr-ui-icon-clean.svg "$data/icons/hicolor/scalable/apps/herdr-app.svg"
-cat > "$data/applications/herdr-app.desktop" <<EOF
+install_dir="$data/kestrel"
+mkdir -p "$install_dir" "$data/applications" "$data/icons/hicolor/256x256/apps"
+
+# Replace atomically so installing does not interrupt a running Kestrel window.
+cp target/release/herdr-app "$install_dir/kestrel.new"
+mv -f "$install_dir/kestrel.new" "$install_dir/kestrel"
+chmod +x "$install_dir/kestrel"
+ln -sfn kestrel "$install_dir/herdr-app"
+cp assets/icons/herdr-ui-icon-clean.png "$install_dir/kestrel.png"
+cp LICENSE NOTICE THIRD-PARTY-NOTICES "$install_dir/"
+
+ln -sfn "$install_dir/kestrel" "$HOME/.local/bin/kestrel"
+ln -sfn "$install_dir/kestrel" "$HOME/.local/bin/herdr-app"
+if command -v hc >/dev/null 2>&1; then
+  ln -sfn "$(command -v hc)" "$HOME/.local/bin/kc"
+fi
+
+cp assets/icons/herdr-ui-icon-clean.png "$data/icons/hicolor/256x256/apps/kestrel.png"
+cat > "$data/applications/kestrel.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Herdr
-Comment=Terminals and coding agents that keep running
-Exec=$HOME/.local/bin/herdr-app
-Icon=herdr-app
+Name=Kestrel
+Comment=Native command center for coding agents and persistent terminals
+Exec=$HOME/.local/bin/kestrel
+Icon=kestrel
 Terminal=false
-Categories=Development;
+Categories=Development;TerminalEmulator;
 StartupWMClass=herdr-app
 EOF
 update-desktop-database "$data/applications" 2>/dev/null || true
 # A stale icon cache hides new icons until it's rebuilt.
 [[ -f $data/icons/hicolor/icon-theme.cache ]] && gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
-echo "Installed herdr-app. Quit and reopen Herdr to use the new build."
+
+echo ""
+echo "Installed Kestrel (v${version}) to $install_dir."
+echo "  CLI: ~/.local/bin/kestrel  (and ~/.local/bin/kc -> hc)"
+echo "  Quit and reopen Kestrel to use the new build."

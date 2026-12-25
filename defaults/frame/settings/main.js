@@ -25,10 +25,35 @@ const VERTEX_DEFAULTS = {
   location: "global",
   key_file: "",
   model: "",
+  shared_server: false,
+  effort: "",
+  mode: "",
+  sync_theme: false,
+  hub_port: "4400",
 };
 
 function vertexConfig() {
   return { ...VERTEX_DEFAULTS, ...(shared("vertex") ?? {}) };
+}
+
+function buildAgyArgv(vx, extra = []) {
+  const argv = ["agy"];
+  if (vx.shared_server) argv.push("--server");
+  argv.push(...extra);
+  if (vx.model?.trim()) argv.push("--model", vx.model.trim());
+  if (vx.effort?.trim()) argv.push("--effort", vx.effort.trim());
+  if (vx.mode?.trim()) argv.push("--mode", vx.mode.trim());
+  return argv;
+}
+
+function semverNewer(a, b) {
+  const parse = (v) => String(v || "").trim().replace(/^v/i, "").split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
+  const pa = parse(a), pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? 0, y = pb[i] ?? 0;
+    if (x !== y) return x > y;
+  }
+  return false;
 }
 
 const LOOKS = { main: "Kestrel", board: "Fleet Board", terminals: "Terminals", win98: "Kestrel 98" };
@@ -74,9 +99,18 @@ export default class Settings extends View {
     this.vxQuotaInput = bindVx("quota_project", vx.quota_project, "same as project");
     this.vxLocationInput = bindVx("location", vx.location, "global");
     this.vxKeyInput = bindVx("key_file", vx.key_file, "/path/to/service-account.json (optional)");
-    this.vxModelInput = bindVx("model", vx.model, "default (or e.g. gemini-2.5-pro)");
+    this.vxModelInput = bindVx("model", vx.model, "default (or e.g. gemini-4-neon)");
+    this.vxHubPortInput = bindVx("hub_port", vx.hub_port || "4400", "4400");
     this.vxTesting = false;
     this.vxHealth = null;
+    this.agyServer = { status: "unknown", detail: "", busy: false };
+    this.agyRemote = { status: "", busy: false };
+    this.agyModels = [];
+    this.agyModelsBusy = false;
+    this.agyModelsErr = "";
+    this.agyVersion = null;
+    this.ghRelease = null;
+    this.themeSyncMsg = "";
     this.person = {};
     this.raw = null;
     this.previews = {}; // layout name -> its "preview" picture
@@ -94,6 +128,10 @@ export default class Settings extends View {
     cx.spawn(async (cx) => {
       await this.load();
       if (this.section === "machines") await this.loadMachines();
+      if (home() !== "/fixture") {
+        if (this.section === "vertex") await this.loadAgyRuntime();
+        if (this.section === "updates") await this.loadAgyVersion();
+      }
       cx.notify();
     });
     // After "Check now": follow the look (the answer comes from the app), then
@@ -728,7 +766,45 @@ export default class Settings extends View {
 
   // Updates --------------------------------------------------------------
 
-  updates(t) {
+  async loadAgyVersion() {
+    const r = await exec("sh", ["-c", 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; agy --version 2>/dev/null']).catch(() => null);
+    this.agyVersion = r?.code === 0 ? (r.stdout || "").trim().split("\n")[0] : "";
+  }
+
+  checkGitHubRelease(cx) {
+    if (this.ghRelease?.checking) return;
+    this.ghRelease = { checking: true };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        let ver = "";
+        let url = "https://github.com/K-4-i/kestrel/releases/latest";
+        const r = await exec("curl", ["-fsSL", "--max-time", "12", "https://github.com/K-4-i/kestrel/releases/latest/download/latest.json"]).catch(() => null);
+        if (r?.code === 0 && r.stdout) {
+          const parsed = JSON.parse(r.stdout);
+          ver = String(parsed.version || "").trim();
+        } else {
+          const api = await exec("curl", ["-fsSL", "--max-time", "12", "-H", "Accept: application/vnd.github+json", "https://api.github.com/repos/K-4-i/kestrel/releases/latest"]).catch(() => null);
+          if (api?.code === 0 && api.stdout) {
+            const parsed = JSON.parse(api.stdout);
+            ver = String(parsed.tag_name || "").replace(/^v/i, "").trim();
+            if (parsed.html_url) url = parsed.html_url;
+          }
+        }
+        if (!ver) {
+          this.ghRelease = { checking: false, error: "Could not reach GitHub Releases (offline or no release published yet)." };
+        } else {
+          const current = updates().app.version;
+          this.ghRelease = { checking: false, version: ver, newer: semverNewer(ver, current), url };
+        }
+      } catch (e) {
+        this.ghRelease = { checking: false, error: String(e) };
+      }
+      cx.notify();
+    });
+  }
+
+  updates(t, cx) {
     const u = updates();
     const at = (secs) => {
       const d = new Date(secs * 1000);
@@ -755,8 +831,29 @@ export default class Settings extends View {
               });
     const primary = (id, label, f) =>
       div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+    const gh = this.ghRelease;
+    const ghDesc = gh?.checking
+      ? "Checking GitHub Releases…"
+      : gh?.error
+        ? gh.error
+        : gh?.version
+          ? gh.newer
+            ? `Kestrel ${gh.version} is available on GitHub Releases! Download the new release or pull & rebuild.`
+            : `✓ Up to date with GitHub Releases (latest: v${gh.version}).`
+          : "Packaged release builds auto-update from GitHub Releases; source builds can check manually here.";
+    const ghControl = gh?.newer
+      ? h_flex()
+          .gap(6)
+          .child(
+            primary("st-gh-open", `Get v${gh.version}`, () => {
+              const opener = window()?.platform === "macos" ? "open" : "xdg-open";
+              exec(opener, [gh.url || "https://github.com/K-4-i/kestrel/releases/latest"]).catch(() => {});
+            }),
+          )
+          .child(this.button(t, "st-gh-recheck", "Re-check", (_e, cx) => this.checkGitHubRelease(cx)))
+      : this.button(t, "st-gh-check", gh?.checking ? "Checking…" : "Check GitHub", (_e, cx) => this.checkGitHubRelease(cx));
     const app = !u.app.updates
-      ? ["A build from source: it updates with git, not here.", null]
+      ? [ghDesc, ghControl]
       : u.app.ready
         ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
         : [result, check("st-check-app")];
@@ -771,13 +868,26 @@ export default class Settings extends View {
             ? [`${c.ready} is ready. Your terminals keep running through it.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
             : u.checks
               ? [result, check("st-check-core")]
-              : ["Not checked: a build from source looks for no updates.", null];
+              : ["Updates via `hc update` (terminals keep running).", this.button(t, "st-core-manual", "Update hc", () => run("app.update_core"))];
     return v_flex()
       .w_full()
       .child(this.heading(t, "Kestrel"))
       .child(this.row(t, `Kestrel ${u.app.version}`, app[0], h_flex().gap(8).flex_none()
         .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
         .when(Boolean(app[1]), (el) => el.child(app[1]))))
+      .child(div().h(18))
+      .child(this.heading(t, "Antigravity CLI (agy)"))
+      .child(
+        this.row(
+          t,
+          `Antigravity CLI ${this.agyVersion ? `v${this.agyVersion}` : "(checking…)"}`,
+          this.agyVersion === "" ? "agy CLI was not found on PATH." : "Runs `agy update` in a new terminal tab so you can upgrade to the latest Antigravity CLI release.",
+          this.button(t, "st-agy-update", "Upgrade agy", () => {
+            this.close();
+            run("tab.new", { name: "Upgrade agy", argv: ["agy", "update"] });
+          }),
+        ),
+      )
       .child(div().h(18))
       .child(this.heading(t, "herdr-core (Terminal Engine)"))
       .child(this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()))
@@ -870,6 +980,135 @@ export default class Settings extends View {
 
   // Vertex AI & Antigravity ----------------------------------------------
 
+  async loadAgyRuntime() {
+    const shEnv = 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ';
+    const [srv, rc, ver] = await Promise.all([
+      exec("sh", ["-c", `${shEnv}agy server status 2>&1`]).catch(() => null),
+      exec("sh", ["-c", `${shEnv}agy remote-control status 2>&1`]).catch(() => null),
+      exec("sh", ["-c", `${shEnv}agy --version 2>/dev/null`]).catch(() => null),
+    ]);
+    const srvOut = (srv?.stdout || srv?.stderr || "").trim();
+    const active = srv?.code === 0 && !/\binactive\b|\bnot running\b|\bstopped\b/i.test(srvOut);
+    this.agyServer = { status: active ? "active" : "inactive", detail: srvOut.split("\n").slice(0, 2).join(" · ") || "inactive", busy: false };
+    const rcOut = (rc?.stdout || rc?.stderr || "").trim().split("\n")[0] || "";
+    this.agyRemote = { status: rcOut, busy: false };
+    if (ver?.code === 0) this.agyVersion = (ver.stdout || "").trim().split("\n")[0];
+  }
+
+  agyServerAction(action, cx) {
+    if (this.agyServer.busy) return;
+    this.agyServer = { ...this.agyServer, busy: true };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const shEnv = 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ';
+      const r = await exec("sh", ["-c", `${shEnv}agy server ${action} 2>&1`]).catch((e) => ({ code: 1, stdout: String(e) }));
+      await this.loadAgyRuntime();
+      if (r?.code !== 0 && (r?.stdout || r?.stderr)) {
+        this.agyServer.detail = (r.stdout || r.stderr).trim().split("\n")[0];
+      }
+      cx.notify();
+    });
+  }
+
+  agyRemoteAction(action, cx) {
+    if (this.agyRemote.busy) return;
+    this.agyRemote = { ...this.agyRemote, busy: true };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const shEnv = 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ';
+      const r = await exec("sh", ["-c", `${shEnv}agy remote-control ${action} 2>&1`]).catch((e) => ({ code: 1, stdout: String(e) }));
+      await this.loadAgyRuntime();
+      if (r?.code !== 0 && (r?.stdout || r?.stderr)) {
+        this.agyRemote.status = (r.stdout || r.stderr).trim().split("\n")[0];
+      }
+      cx.notify();
+    });
+  }
+
+  refreshAgyModels(cx) {
+    if (this.agyModelsBusy) return;
+    this.agyModelsBusy = true;
+    this.agyModelsErr = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const shEnv = 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ';
+        const r = await exec("sh", ["-c", `${shEnv}agy models 2>&1`], { timeout: 10000 }).catch(() => null);
+        if (r?.code === 0 && r.stdout) {
+          const seen = new Set();
+          const found = [];
+          for (const raw of r.stdout.split("\n")) {
+            const line = raw.trim();
+            if (!line || /^(available|models|model\b|---)/i.test(line)) continue;
+            const m = line.match(/^(?:[-*•]\s+)?([a-z0-9][a-z0-9._:@/-]{1,64})(?:\s+[-–—:(]?\s*(.+))?$/i);
+            if (!m) continue;
+            const id = m[1];
+            if (seen.has(id) || /^(error|warn|info|http)/i.test(id)) continue;
+            seen.add(id);
+            found.push([id, (m[2] || id).replace(/\)$/, "").trim().slice(0, 28) || id]);
+          }
+          if (found.length > 0) this.agyModels = found.slice(0, 12);
+          else this.agyModelsErr = "No models parsed from `agy models`.";
+        } else {
+          this.agyModelsErr = ((r?.stdout || r?.stderr || "").trim().split("\n")[0]) || "Could not run `agy models`.";
+        }
+      } catch (e) {
+        this.agyModelsErr = String(e);
+      } finally {
+        this.agyModelsBusy = false;
+      }
+      cx.notify();
+    });
+  }
+
+  writeSyncedAgyTheme(t, cx) {
+    const h = home() || "";
+    if (!h || h === "/fixture") return;
+    const isLight = (() => {
+      const hex = String(t.background || "#17191d").replace("#", "").slice(0, 6);
+      const v = parseInt(hex, 16) || 0;
+      const r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+      return r * 0.299 + g * 0.587 + b * 0.114 > 150;
+    })();
+    const payload = {
+      name: `Kestrel (${settings().theme || "active"})`,
+      base: isLight ? "light" : "dark",
+      light: isLight,
+      paintScreen: false,
+      colors: {
+        accent: t.accent,
+        userFg: t.ansi4 || t.accent,
+        border: t.border,
+        muted: t.muted,
+        dim: t.dim,
+        success: t.ansi2,
+        warning: t.working,
+        error: t.blocked,
+        addFg: t.ansi2,
+        delFg: t.ansi1,
+      },
+      code: {
+        comment: t.dim,
+        keyword: t.ansi5,
+        string: t.ansi2,
+        number: t.ansi3,
+        function: t.ansi4,
+        type: t.ansi6,
+      },
+    };
+    const path = `${h}/.gemini/antigravity-cli/themes/kestrel.json`;
+    cx.spawn(async (cx) => {
+      try {
+        await exec("mkdir", ["-p", `${h}/.gemini/antigravity-cli/themes`]);
+        await writeTextFile(path, JSON.stringify(payload, null, 2) + "\n", null);
+        this.themeSyncMsg = "Synced ~/.gemini/antigravity-cli/themes/kestrel.json — pick it in `agy` with `/theme`.";
+      } catch (e) {
+        this.themeSyncMsg = `Could not sync theme: ${e}`;
+      }
+      cx.notify();
+    });
+  }
+
   async testVertex(cx) {
     if (this.vxTesting) return;
     this.vxTesting = true;
@@ -916,12 +1155,18 @@ export default class Settings extends View {
       });
     }
 
-    const agyRes = await exec("sh", ["-c", "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; command -v agy"]).catch(() => ({ code: 1, stdout: "" }));
-    const agyBin = (agyRes.stdout || "").trim();
+    const agyRes = await exec("sh", ["-c", 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; b=$(command -v agy 2>/dev/null); v=$(agy --version 2>/dev/null | head -n1); printf "%s\\t%s" "$b" "$v"']).catch(() => ({ code: 1, stdout: "" }));
+    const [agyBin, agyVer] = (agyRes.stdout || "").split("\t").map((s) => s.trim());
     checks.push({
-      ok: agyRes.code === 0 && Boolean(agyBin),
+      ok: Boolean(agyBin),
       label: "Antigravity CLI (agy)",
-      detail: agyBin || "Not found on PATH",
+      detail: agyBin ? `${agyBin}${agyVer ? ` (v${agyVer})` : ""}` : "Not found on PATH",
+    });
+    await this.loadAgyRuntime();
+    checks.push({
+      ok: true,
+      label: "Shared CLI Server (`agy server`)",
+      detail: `${this.agyServer.status}${this.agyServer.detail ? ` — ${this.agyServer.detail}` : ""}`,
     });
 
     this.vxTesting = false;
@@ -948,13 +1193,44 @@ export default class Settings extends View {
         .text_size(12.5)
         .text_color(t.foreground);
     const regions = ["global", "us-central1", "us-east5", "europe-west1", "asia-northeast1"];
-    const models = [
+    const defaultModels = [
       ["", "Default"],
-      ["gemini-2.5-pro", "Gemini 2.5 Pro"],
-      ["gemini-2.5-flash", "Gemini 2.5 Flash"],
-      ["claude-sonnet-4@20250514", "Claude Sonnet 4"],
-      ["claude-opus-4@20250514", "Claude Opus 4"],
+      ["gemini-4-neon", "Gemini 4 Neon"],
+      ["gemini-4-carbon", "Gemini 4 Carbon"],
+      ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+      ["orchestrator", "Orchestrator"],
+      ["claude-sonnet-4@20250514", "Claude Sonnet"],
+      ["claude-opus-4@20250514", "Claude Opus"],
     ];
+    const models = this.agyModels.length > 0 ? [["", "Default"], ...this.agyModels] : defaultModels;
+    const efforts = [
+      ["", "Default"],
+      ["low", "Low"],
+      ["medium", "Medium"],
+      ["high", "High"],
+      ["xhigh", "XHigh"],
+      ["max", "Max"],
+    ];
+    const modes = [
+      ["", "Default"],
+      ["auto", "Auto"],
+      ["plan", "Plan"],
+      ["accept-edits", "Accept Edits"],
+    ];
+    const pill = (id, label, active, onClick) =>
+      div()
+        .id(id)
+        .px(7)
+        .py(2)
+        .rounded(5)
+        .border(1)
+        .border_color(active ? t.accent : t.border)
+        .bg(active ? t.selected : t.raised)
+        .text_size(11)
+        .text_color(active ? t.foreground : t.muted)
+        .cursor_pointer()
+        .on_click(onClick)
+        .child(label);
     return v_flex()
       .w_full()
       .gap(6)
@@ -1077,41 +1353,52 @@ export default class Settings extends View {
         ),
       )
       .child(div().h(14))
-      .child(this.heading(t, "Antigravity (agy) & Vertex Model Garden"))
+      .child(this.heading(t, "Antigravity CLI 1.6 Runtime & Launch Presets"))
       .child(
         this.row(
           t,
-          "Default Vertex AI Model",
-          "Optional --model flag passed when launching Antigravity from menus (supports Gemini & Vertex Model Garden Claude).",
+          "Shared Local CLI Server (--server)",
+          `Share one background agy server across all Kestrel tabs & Fleet Board panes so turns keep running on detach. Status: ${this.agyServer.status}${this.agyServer.detail ? ` (${this.agyServer.detail})` : ""}`,
           v_flex()
             .gap(6)
             .items_end()
-            .child(textInput("model", this.vxModelInput, 240))
+            .child(this.toggle(t, "st-vx-server", Boolean(vx.shared_server), (_e, cx) => saveVx({ shared_server: !vx.shared_server }, cx)))
+            .child(
+              h_flex()
+                .gap(5)
+                .child(this.button(t, "st-agy-srv-start", this.agyServer.busy ? "…" : "Start", (_e, cx) => this.agyServerAction("start", cx)))
+                .child(this.button(t, "st-agy-srv-restart", "Restart", (_e, cx) => this.agyServerAction("restart", cx)))
+                .child(this.button(t, "st-agy-srv-stop", "Stop", (_e, cx) => this.agyServerAction("stop", cx))),
+            ),
+        ),
+      )
+      .child(
+        this.row(
+          t,
+          "Default Model (--model)",
+          this.agyModelsErr || "Optional --model flag passed when launching Antigravity. Click Refresh to query live `agy models`.",
+          v_flex()
+            .gap(6)
+            .items_end()
+            .child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(textInput("model", this.vxModelInput, 210))
+                .child(this.button(t, "st-agy-models-ref", this.agyModelsBusy ? "Loading…" : "↻ Models", (_e, cx) => this.refreshAgyModels(cx))),
+            )
             .child(
               h_flex()
                 .gap(4)
                 .flex_wrap()
                 .justify_end()
                 .children(
-                  models.map(([id, label]) => {
-                    const active = (vx.model || "") === id;
-                    return div()
-                      .id(`st-vx-mod-${id || "default"}`)
-                      .px(7)
-                      .py(2)
-                      .rounded(5)
-                      .border(1)
-                      .border_color(active ? t.accent : t.border)
-                      .bg(active ? t.selected : t.raised)
-                      .text_size(11)
-                      .text_color(active ? t.foreground : t.muted)
-                      .cursor_pointer()
-                      .on_click((_e, cx) => {
-                        this.vxModelInput.set_value(id);
-                        saveVx({ model: id }, cx);
-                      })
-                      .child(label);
-                  }),
+                  models.map(([id, label]) =>
+                    pill(`st-vx-mod-${id.replace(/[^a-z0-9_-]/gi, "_") || "default"}`, label, (vx.model || "") === id, (_e, cx) => {
+                      this.vxModelInput.set_value(id);
+                      saveVx({ model: id }, cx);
+                    }),
+                  ),
                 ),
             ),
         ),
@@ -1119,10 +1406,83 @@ export default class Settings extends View {
       .child(
         this.row(
           t,
-          "Launch Antigravity with Vertex AI",
-          `Starts agy in a new tab${vx.project ? ` using ${vx.project} (${vx.location || "global"})` : ""}.`,
+          "Default Reasoning Effort (--effort)",
+          "Passed as --effort when launching Antigravity tabs, Fleet Board cards, and Worktree agents.",
+          h_flex()
+            .gap(4)
+            .flex_wrap()
+            .justify_end()
+            .children(efforts.map(([id, label]) => pill(`st-vx-eff-${id || "default"}`, label, (vx.effort || "") === id, (_e, cx) => saveVx({ effort: id }, cx)))),
+        ),
+      )
+      .child(
+        this.row(
+          t,
+          "Default Execution Mode (--mode)",
+          "Passed as --mode (auto, plan, or accept-edits) on new Antigravity launches.",
+          h_flex()
+            .gap(4)
+            .flex_wrap()
+            .justify_end()
+            .children(modes.map(([id, label]) => pill(`st-vx-mode-${id || "default"}`, label, (vx.mode || "") === id, (_e, cx) => saveVx({ mode: id }, cx)))),
+        ),
+      )
+      .child(
+        this.row(
+          t,
+          "Sync Kestrel Theme to Antigravity CLI",
+          this.themeSyncMsg || "Auto-writes ~/.gemini/antigravity-cli/themes/kestrel.json whenever you change Kestrel's theme (live-reloaded by agy 1.6+).",
+          h_flex()
+            .gap(8)
+            .items_center()
+            .child(this.button(t, "st-vx-theme-now", "Sync now", (_e, cx) => this.writeSyncedAgyTheme(t, cx)))
+            .child(
+              this.toggle(t, "st-vx-sync-theme", Boolean(vx.sync_theme), (_e, cx) => {
+                const next = !vx.sync_theme;
+                saveVx({ sync_theme: next }, cx);
+                if (next) this.writeSyncedAgyTheme(t, cx);
+              }),
+            ),
+        ),
+      )
+      .child(
+        this.row(
+          t,
+          "Agent View, Local Web Hub & Remote Control",
+          this.agyRemote.status ? `Remote Control: ${this.agyRemote.status}` : "Launch agy 1.6 Agent View (`--needs-you`), embedded Web Hub (`--hub`), or Remote Control daemon.",
+          v_flex()
+            .gap(6)
+            .items_end()
+            .child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(this.button(t, "st-agy-av", "Agent View", () => {
+                  this.close();
+                  run("tab.new", { name: "Agent View", argv: ["agy", "agentview", "--needs-you"] });
+                }))
+                .child(textInput("hub_port", this.vxHubPortInput, 68))
+                .child(this.button(t, "st-agy-hub", "Start Web Hub", () => {
+                  const port = (vx.hub_port || "4400").trim() || "4400";
+                  this.close();
+                  run("tab.new", { name: `Antigravity Hub :${port}`, argv: ["agy", "--hub", "--hub-port", port] });
+                })),
+            )
+            .child(
+              h_flex()
+                .gap(5)
+                .child(this.button(t, "st-agy-rc-start", this.agyRemote.busy ? "…" : "RC Start", (_e, cx) => this.agyRemoteAction("start", cx)))
+                .child(this.button(t, "st-agy-rc-stop", "RC Stop", (_e, cx) => this.agyRemoteAction("stop", cx))),
+            ),
+        ),
+      )
+      .child(
+        this.row(
+          t,
+          "Launch Antigravity",
+          `Starts \`${buildAgyArgv(vx).join(" ")}\` in a new tab${vx.project ? ` (${vx.project})` : ""}.`,
           this.button(t, "st-vx-launch", "Launch Antigravity", () => {
-            const argv = vx.model?.trim() ? ["agy", "--model", vx.model.trim()] : ["agy"];
+            const argv = buildAgyArgv(vx);
             this.close();
             run("tab.new", { name: "Antigravity", argv });
           }),
@@ -1163,6 +1523,8 @@ export default class Settings extends View {
               this.machineEdit = null;
               this.handle.focus();
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
+              if (s.id === "vertex" && home() !== "/fixture") cx.spawn(async (cx) => { await this.loadAgyRuntime(); cx.notify(); });
+              if (s.id === "updates" && home() !== "/fixture") cx.spawn(async (cx) => { await this.loadAgyVersion(); cx.notify(); });
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
@@ -1228,7 +1590,7 @@ export default class Settings extends View {
                         ? this.alerts(t)
                         : this.section === "privacy"
                           ? this.privacy(t)
-                          : this.updates(t),
+                          : this.updates(t, cx),
                   ),
               ),
           )

@@ -6,7 +6,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -55,13 +55,22 @@ function items(p, git) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
-    case "tab":
+    case "tab": {
+      const vx = { model: "", effort: "", mode: "", shared_server: false, ...(shared("vertex") ?? {}) };
+      const agyArgv = [
+        "agy",
+        ...(vx.shared_server ? ["--server"] : []),
+        ...(vx.model?.trim() ? ["--model", vx.model.trim()] : []),
+        ...(vx.effort?.trim() ? ["--effort", vx.effort.trim()] : []),
+        ...(vx.mode?.trim() ? ["--mode", vx.mode.trim()] : []),
+      ];
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
-        ["New Antigravity tab", "tab.new", { space: tg.space, name: "Antigravity", argv: ["agy"] }],
+        ["New Antigravity tab", "tab.new", { space: tg.space, name: "Antigravity", argv: agyArgv }],
         ["Close", "tab.close", { id: tg.id }],
       ];
+    }
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
